@@ -151,8 +151,10 @@ Large files on the laptop go under `/media/sallen/SSD-Programs/` (root disk is n
   `[streaming]`; the `stream` CLI ignores them and defaults to 720p, so `moonlight-stream.service`
   passes flags: 1920x1080, **60 fps, 50000 kbps**. Smooth 60 fps needs the local build's Pi FFmpeg fork (zero-copy, below); with it the Pi renders 60/60 frames, 0 drops, render thread ~2% CPU. History: 30 fps/35000 until 2026-09-08; 60 fps/50000 on stock FFmpeg jittered (rendered only ~30/60) until the fork build 2026-09-09. At 60 fps with the DrmRenderer Moonlight uses ~1 core total (PacerRender thread ~50 %), CPU pressure `some` avg60 ~11-14 %, zero decode queue overflows after the first 15 s; laptop encodes with `h264_vaapi` (Intel VCS ~15 %, sunshine ~25 % CPU). Measured glass-to-glass delay at 1080p60/50000 (phone photos of laptop + monitor showing `laptop/latency-clock.html`, 10 shots, 2026-09-09): typically 83 ms (5 frames), range 67-101 ms. Sharpness
   needs the laptop panel set to 1920x1080 too, or Sunshine downscales 1200→1080 and blurs text.
-- Only one process can own the display (DRM master): `pi-player.service` and `moonlight.service`
-  carry `Conflicts=`; the player's `ExecStopPost=+systemctl start moonlight` needs the `+`
+- Only one process can own the display (DRM master) at a time: `pi-player.service` and `moonlight.service`
+  carry `Conflicts=`. Exception since 2026-11-06: `moonlight-stream` (tty2) and `pi-dashboard` (tty1, ~/Dashboard)
+  run side by side and take turns through VT switching (both VTs VT_PROCESS); Ctrl+Alt+F1 / F2 in
+  `pi-console-keys`; the player's `ExecStopPost=+systemctl start moonlight` needs the `+`
   (root) prefix or it fails with "Interactive authentication required".
 - **`Conflicts=` gives no ordering.** A unit that conflicts with the menu must also list it in
   `After=` (`moonlight-stream.service`, `pi-player.service` do), or systemd starts it while the menu

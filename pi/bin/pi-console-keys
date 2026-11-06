@@ -2,16 +2,18 @@
 """Ctrl+Alt+Fx on a keyboard plugged into the Pi (system service, root).
 
 The display units switch the foreground VT to their own tty (menu = pi-dashboard, cog: chvt 1; stream: chvt 2), where cog / SDL put
-the keyboard in K_OFF, so the kernel itself never acts on Ctrl+Alt+Fx while either runs.  This service is the
-only thing that does:
-  stream (tty2) or menu (tty1) running, its VT in front:
+the keyboard in K_OFF, so the kernel itself never acts on Ctrl+Alt+Fx while either runs.  The menu and the stream
+can run at the same time (the menu stays on tty1 behind the stream).  This service is the only thing that switches:
+  stream (tty2) or menu (tty1) in front:
                           -> F3..F6: chvt n; it keeps running in the background and logind's autovt puts a login
                              on ttyn.  Both VTs are in VT_PROCESS mode (stream: SDL, menu: logind for cage's
-                             session), so DRM master is given up on leave and taken back on return.  Other keys
-                             nothing.  Moonlight (patch 0007) never forwards the combo to the laptop.
+                             session), so DRM master is given up on leave and taken back on return.
+                          -> F1 / F2: chvt to the menu / stream if it runs; F1 starts the menu if it does not
+                             (its ExecStartPre does chvt 1).  Other keys nothing.
+                             Moonlight (patch 0007) never forwards the combo to the laptop.
   stream or menu running, a console in front:
-                          -> F3..F6 and its own F-key: the kernel switches by itself;
-                             any other key: chvt back to it instead of a blank VT
+                          -> F3..F6 and the F-key of a running one: the kernel switches by itself;
+                             any other key: chvt back to the stream (or the menu) instead of a blank VT
   player running          -> nothing
   nothing running, F1     -> start the menu (its ExecStartPre does chvt 1); F7..F12 do the same (no blank VTs)
   nothing running, F2..F6 -> nothing; the console is in normal mode and the kernel switches by itself
@@ -45,17 +47,23 @@ def handle(n):
         log(f"Ctrl+Alt+F{n}: player running, ignored")
         return
     if stream or menu:
-        name, home = ("stream", 2) if stream else ("menu", 1)
-        if foreground_vt() == f"tty{home}":
-            if 3 <= n <= 6:
+        homes = {1: menu, 2: stream}               # VT -> its unit is running
+        fg = foreground_vt()
+        if fg in ("tty1", "tty2") and homes[int(fg[3])]:
+            name = "menu" if fg == "tty1" else "stream"
+            if 3 <= n <= 6 or (n in homes and homes[n] and fg != f"tty{n}"):
                 log(f"Ctrl+Alt+F{n}: {name} in front -> chvt {n}, {name} keeps running")
                 subprocess.run(["chvt", str(n)])
+            elif n == 1 and not menu:
+                log(f"Ctrl+Alt+F{n}: stream in front -> start menu, stream keeps running")
+                subprocess.run(["systemctl", "--no-block", "start", MENU])
             else:
                 log(f"Ctrl+Alt+F{n}: {name} in front, nothing to do here")
-        elif n == home or 3 <= n <= 6:
-            log(f"Ctrl+Alt+F{n}: console while {name} runs, kernel switches by itself")
+        elif 3 <= n <= 6 or homes.get(n):
+            log(f"Ctrl+Alt+F{n}: console, kernel switches by itself")
         else:
-            log(f"Ctrl+Alt+F{n}: console while {name} runs -> chvt {home} (back to the {name})")
+            home, name = (2, "stream") if stream else (1, "menu")
+            log(f"Ctrl+Alt+F{n}: console -> chvt {home} (back to the {name})")
             subprocess.run(["chvt", str(home)])
         return
     if n == 1 or n >= 7:

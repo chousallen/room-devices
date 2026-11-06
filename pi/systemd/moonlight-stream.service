@@ -6,9 +6,12 @@ Description=Moonlight: stream the laptop desktop to the monitor
 # Conflicts= alone gives no ordering: the stream and the menu stop ran in parallel and the stream
 # opened /dev/dri while the menu still held DRM master (errno 13 everywhere, no picture). After= on
 # the conflicting units makes systemd finish stopping them before this unit starts.
-After=user@1000.service systemd-user-sessions.service pi-dashboard.service moonlight.service pi-player.service
+# pi-dashboard.service (tty1) is NOT a conflict: it keeps running behind the stream, Ctrl+Alt+F1 / F2 switch
+# between them (pi-console-keys). Both VTs are in VT_PROCESS mode (tty1: logind for cage, tty2: SDL), so DRM
+# master moves with the VT; ExecStartPre's chvt 2 waits until cage has given it up.
+After=user@1000.service systemd-user-sessions.service moonlight.service pi-player.service
 Wants=user@1000.service
-Conflicts=getty@tty2.service pi-player.service moonlight.service pi-dashboard.service
+Conflicts=getty@tty2.service pi-player.service moonlight.service
 
 [Service]
 # the Pi is shared with other services; keep the decoder/pacer threads ahead of them
@@ -41,9 +44,10 @@ Environment=MOONLIGHT_STATS_INTERVAL=5
 # running in the background; Ctrl+Alt+F2 returns to it. Moonlight (patch 0007) does not forward the combo.
 ExecStartPre=+/usr/bin/chvt 2
 ExecStart=/usr/local/bin/moonlight-qt stream 192.168.0.193 Desktop --resolution 1920x1080 --fps 60 --bitrate 50000 --vsync --frame-pacing --audio-on-host
-# when the stream ends (or is stopped), bring the dashboard (idle screen) back
+# when the stream ends (or is stopped), bring the dashboard (idle screen) back: if it already runs on tty1, switch
+# to it (only from tty2: a console in front stays); otherwise start it (its ExecStartPre does chvt 1)
 ExecStopPost=+/usr/bin/kbd_mode -u -C /dev/tty2
-ExecStopPost=+/bin/systemctl --no-block start pi-dashboard.service
+ExecStopPost=+/bin/sh -c 'if systemctl -q is-active pi-dashboard.service; then [ "$(cat /sys/class/tty/tty0/active)" != tty2 ] || chvt 1; else systemctl --no-block start pi-dashboard.service; fi'
 Restart=no
 # moonlight-qt ignores SIGTERM while streaming; do not make pi-screen stop wait 90 s
 TimeoutStopSec=5
