@@ -6,6 +6,12 @@ Analyse:            python3 tools/stream-frame-sizes.py switch.pcap [--from SEC]
 
 Sunshine's video RTP packets carry frameIndex as a little-endian u32 at UDP payload
 offset 20 (Ethernet frame offset 62). Stdlib only (the Pi has no scapy/dpkt).
+
+--data-only counts only data shards (not FEC parity packets) and only their payload after
+the 32-byte header (12 B RTP + 4 reserved + 16 B NV_VIDEO_PACKET), i.e. about the HEVC frame
+size. fecInfo (LE u32 at payload offset 28): shard index = bits 12-21, data shards = bits 22-31
+(moonlight-common-c RtpVideoQueue.c). The last data shard of each FEC block is padded to the
+block size, so this still over-counts by up to one packet per block (~1.4 kB).
 """
 import argparse
 import struct
@@ -41,7 +47,10 @@ def read_pcap(path):
             yield sec + sub * frac, data, l2
 
 
-def frames(path):
+HDR = 32  # RTP 12 + reserved 4 + NV_VIDEO_PACKET 16
+
+
+def frames(path, data_only=False):
     """Return OrderedDict frameIndex -> dict(t0, t1, bytes, pkts)."""
     out = OrderedDict()
     for ts, data, l2 in read_pcap(path):
@@ -52,6 +61,11 @@ def frames(path):
         payload = udp + 8
         idx = struct.unpack_from("<I", data, payload + 20)[0]
         udp_len = struct.unpack_from(">H", data, udp + 4)[0] - 8
+        if data_only:
+            fec = struct.unpack_from("<I", data, payload + 28)[0]
+            if (fec >> 12) & 0x3FF >= fec >> 22:
+                continue
+            udp_len -= HDR
         fr = out.get(idx)
         if fr is None:
             out[idx] = {"t0": ts, "t1": ts, "bytes": udp_len, "pkts": 1}
@@ -70,9 +84,11 @@ def main():
     ap.add_argument("--to", dest="t_to", type=float, default=1e9)
     ap.add_argument("--min-kb", type=float, default=0.0,
                     help="in the listing, print only frames at least this big")
+    ap.add_argument("--data-only", action="store_true",
+                    help="count only data shards minus headers (~HEVC bytes), not FEC parity")
     args = ap.parse_args()
 
-    fr = frames(args.pcap)
+    fr = frames(args.pcap, args.data_only)
     if not fr:
         sys.exit("no video packets found")
     t_start = next(iter(fr.values()))["t0"]
@@ -84,6 +100,9 @@ def main():
     pct = lambda p: srt[min(len(srt) - 1, int(p / 100 * len(srt)))] / 1000
     print(f"frame size kB: min {srt[0] / 1000:.1f}  p50 {pct(50):.1f}  p90 {pct(90):.1f}  "
           f"p99 {pct(99):.1f}  max {srt[-1] / 1000:.1f}")
+    seq = [v["bytes"] for v in fr.values()]
+    win = lambda n: max(sum(seq[i:i + n]) for i in range(max(1, len(seq) - n + 1))) / 1000
+    print(f"largest sum of 1/2/3 consecutive frames kB: {win(1):.1f} / {win(2):.1f} / {win(3):.1f}")
 
     print("\nhistogram (kB per frame):")
     edges = [0, 2, 5, 10, 20, 40, 60, 80, 100, 150, 200, 400, 800, 1e9]

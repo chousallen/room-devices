@@ -1,8 +1,8 @@
 diff --git a/docs/configuration.md b/docs/configuration.md
-index 5ef85dc..8936ca1 100644
+index 5ef85dc..595338e 100644
 --- a/docs/configuration.md
 +++ b/docs/configuration.md
-@@ -2970,6 +2970,165 @@ editing the `conf` file in a text editor. Use the examples as reference.
+@@ -2970,6 +2970,262 @@ editing the `conf` file in a text editor. Use the examples as reference.
      </tr>
  </table>
  
@@ -70,9 +70,106 @@ index 5ef85dc..8936ca1 100644
 +        <td>CQP (every frame at [qp](#qp), no bitrate limit)</td>
 +    </tr>
 +    <tr>
++        <td></td>
++        <td>4</td>
++        <td>QVBR (aims at [vaapi_quality](#vaapi_quality), limited by [vaapi_bitrate](#vaapi_bitrate) and [vaapi_maxrate](#vaapi_maxrate))</td>
++    </tr>
++    <tr>
 +        <td>Example</td>
 +        <td colspan="2">@code{}
 +            vaapi_rc_mode = 2
++            @endcode</td>
++    </tr>
++</table>
++
++### vaapi_quality
++
++<table>
++    <tr>
++        <td>Description</td>
++        <td colspan="2">
++            Quality level (1-51, lower is better) that QVBR aims at. Used only when [vaapi_rc_mode](#vaapi_rc_mode) is 4.
++        </td>
++    </tr>
++    <tr>
++        <td>Default</td>
++        <td colspan="2">@code{}
++            0
++            @endcode</td>
++    </tr>
++    <tr>
++        <td>Example</td>
++        <td colspan="2">@code{}
++            vaapi_quality = 18
++            @endcode</td>
++    </tr>
++</table>
++
++### vaapi_bitrate
++
++<table>
++    <tr>
++        <td>Description</td>
++        <td colspan="2">
++            Average bitrate target in Kbps for QVBR. 0 uses the bitrate the client asked for. Used only when [vaapi_rc_mode](#vaapi_rc_mode) is 4.
++        </td>
++    </tr>
++    <tr>
++        <td>Default</td>
++        <td colspan="2">@code{}
++            0
++            @endcode</td>
++    </tr>
++    <tr>
++        <td>Example</td>
++        <td colspan="2">@code{}
++            vaapi_bitrate = 35000
++            @endcode</td>
++    </tr>
++</table>
++
++### vaapi_maxrate
++
++<table>
++    <tr>
++        <td>Description</td>
++        <td colspan="2">
++            Bitrate ceiling in Kbps for QVBR; [vaapi_vbv_frames](#vaapi_vbv_frames) counts frames at this rate. 0 uses the average bitrate. Used only when [vaapi_rc_mode](#vaapi_rc_mode) is 4.
++        </td>
++    </tr>
++    <tr>
++        <td>Default</td>
++        <td colspan="2">@code{}
++            0
++            @endcode</td>
++    </tr>
++    <tr>
++        <td>Example</td>
++        <td colspan="2">@code{}
++            vaapi_maxrate = 90000
++            @endcode</td>
++    </tr>
++</table>
++
++### vaapi_max_frame_size
++
++<table>
++    <tr>
++        <td>Description</td>
++        <td colspan="2">
++            Hard cap on the size of every encoded frame in bytes; 0 is off. The driver enforces it in its bitrate control, so it has no effect in CQP mode.
++        </td>
++    </tr>
++    <tr>
++        <td>Default</td>
++        <td colspan="2">@code{}
++            0
++            @endcode</td>
++    </tr>
++    <tr>
++        <td>Example</td>
++        <td colspan="2">@code{}
++            vaapi_max_frame_size = 220000
 +            @endcode</td>
 +    </tr>
 +</table>
@@ -169,10 +266,10 @@ index 5ef85dc..8936ca1 100644
  
  ### vk_tune
 diff --git a/src/config.cpp b/src/config.cpp
-index a79f7d8..f3b2260 100644
+index a79f7d8..a352834 100644
 --- a/src/config.cpp
 +++ b/src/config.cpp
-@@ -499,6 +499,11 @@ namespace config {
+@@ -499,6 +499,15 @@ namespace config {
  
      {
        false,  // strict_rc_buffer
@@ -181,10 +278,14 @@ index a79f7d8..f3b2260 100644
 +      -1,  // low_power
 +      0,  // min_qp
 +      0,  // max_qp
++      0,  // quality
++      0,  // bitrate
++      0,  // maxrate
++      0,  // max_frame_size
      },  // vaapi
  
      {
-@@ -1166,6 +1171,11 @@ namespace config {
+@@ -1166,6 +1175,15 @@ namespace config {
      int_f(vars, "vt_realtime", video.vt.vt_realtime, vt::rt_from_view);
  
      bool_f(vars, "vaapi_strict_rc_buffer", video.vaapi.strict_rc_buffer);
@@ -193,27 +294,35 @@ index a79f7d8..f3b2260 100644
 +    int_f(vars, "vaapi_low_power", video.vaapi.low_power);
 +    int_f(vars, "vaapi_min_qp", video.vaapi.min_qp);
 +    int_f(vars, "vaapi_max_qp", video.vaapi.max_qp);
++    int_f(vars, "vaapi_quality", video.vaapi.quality);
++    int_f(vars, "vaapi_bitrate", video.vaapi.bitrate);
++    int_f(vars, "vaapi_maxrate", video.vaapi.maxrate);
++    int_f(vars, "vaapi_max_frame_size", video.vaapi.max_frame_size);
  
      int_f(vars, "vk_tune", video.vk.tune);
      int_f(vars, "vk_rc_mode", video.vk.rc_mode);
 diff --git a/src/config.h b/src/config.h
-index eb778a3..fad8e87 100644
+index eb778a3..a4ececf 100644
 --- a/src/config.h
 +++ b/src/config.h
-@@ -85,6 +85,11 @@ namespace config {
+@@ -85,6 +85,15 @@ namespace config {
  
      struct {
        bool strict_rc_buffer;
 +      int vbv_frames;  // size of the single-frame VBV window in frames (1 = upstream)
-+      int rc_mode;  // 0 = auto (VBR for a 1-frame VBV, CBR otherwise), 1 = vbr, 2 = cbr, 3 = cqp (uses qp)
++      int rc_mode;  // 0 = auto (VBR for a 1-frame VBV, CBR otherwise), 1 = vbr, 2 = cbr, 3 = cqp (uses qp), 4 = qvbr
 +      int low_power;  // -1 = auto (prefer LP), 0 = full encoder, 1 = LP only
 +      int min_qp;  // 0 = driver default; otherwise VAEncMiscParameterRateControl.min_qp
 +      int max_qp;  // 0 = driver default; otherwise VAEncMiscParameterRateControl.max_qp (quality floor)
++      int quality;  // QVBR quality (global_quality), used by rc_mode 4
++      int bitrate;  // kbps; 0 = the client's bitrate. Average target in rc_mode 4
++      int maxrate;  // kbps; 0 = same as bitrate. Ceiling in rc_mode 4
++      int max_frame_size;  // bytes; 0 = off. Hard per-frame cap in every mode with bitrate control
      } vaapi;
  
      struct {
 diff --git a/src/platform/linux/vaapi.cpp b/src/platform/linux/vaapi.cpp
-index 525ef76..45df7a1 100644
+index 525ef76..403b6bb 100644
 --- a/src/platform/linux/vaapi.cpp
 +++ b/src/platform/linux/vaapi.cpp
 @@ -160,11 +160,17 @@ namespace va {
@@ -239,7 +348,7 @@ index 525ef76..45df7a1 100644
        for (auto ep_pref : ep_preferences) {
          if (std::find(entrypoints.begin(), entrypoints.end(), ep_pref) != entrypoints.end()) {
            return ep_pref;
-@@ -280,16 +286,39 @@ namespace va {
+@@ -280,27 +286,80 @@ namespace va {
        // When we have to resort to the default 1 second VBV for encoding quality reasons,
        // we stick to CBR in order to avoid encoding huge frames after bitrate undershoots
        // leave headroom available in the RC window.
@@ -253,10 +362,33 @@ index 525ef76..45df7a1 100644
 +        ctx->qmax = config::video.vaapi.max_qp;
 +      }
 +
++      // vaapi_max_frame_size: hard cap per frame in bytes. The driver applies it only in its
++      // bitrate control (BRC); FFmpeg rejects it in CQP, so it is set only in the modes below that have one.
++      bool brc = true;
++
 +      if (config::video.vaapi.rc_mode == 3) {
 +        // vaapi_rc_mode = 3: constant QP, bitrate unbounded
 +        BOOST_LOG(info) << "Using CQP with qp "sv << config::video.qp;
 +        av_dict_set_int(options, "qp", config::video.qp, 0);
++        brc = false;
++      } else if (config::video.vaapi.rc_mode == 4) {
++        // vaapi_rc_mode = 4: QVBR. Aim at quality vaapi_quality; vaapi_bitrate is the average
++        // target and vaapi_maxrate the ceiling (both kbps, 0 = the client's bitrate). The VBV
++        // holds vaapi_vbv_frames frames of the ceiling.
++        if (config::video.vaapi.bitrate > 0) {
++          ctx->bit_rate = (int64_t) config::video.vaapi.bitrate * 1000;
++        }
++        ctx->rc_max_rate = config::video.vaapi.maxrate > 0 ? (int64_t) config::video.vaapi.maxrate * 1000 : ctx->bit_rate;
++        int vbv_frames = std::max(1, config::video.vaapi.vbv_frames);
++        ctx->rc_buffer_size = (int64_t) ctx->rc_max_rate * vbv_frames * ctx->framerate.den / ctx->framerate.num;
++        ctx->global_quality = config::video.vaapi.quality;
++        if (!(rc_attr.value & VA_RC_QVBR)) {
++          BOOST_LOG(error) << "vaapi_rc_mode = 4: the driver does not offer QVBR for this entrypoint"sv;
++        }
++        BOOST_LOG(info) << "Using QVBR quality "sv << ctx->global_quality << ", "sv << ctx->bit_rate / 1000
++                        << "/"sv << ctx->rc_max_rate / 1000 << " kbps, VBV "sv << vbv_frames << " frame(s) = "sv
++                        << ctx->rc_buffer_size << " bits, max frame "sv << config::video.vaapi.max_frame_size << " B"sv;
++        av_dict_set(options, "rc_mode", "QVBR", 0);
 +      } else if (config::video.vaapi.strict_rc_buffer ||
            (vendor && strstr(vendor, "Intel")) ||
            ctx->codec_id == AV_CODEC_ID_AV1) {
@@ -285,16 +417,38 @@ index 525ef76..45df7a1 100644
            av_dict_set(options, "rc_mode", "CBR", 0);
          } else {
            BOOST_LOG(warning) << "Using CQP with single frame VBV size"sv;
+           av_dict_set_int(options, "qp", config::video.qp, 0);
++          brc = false;
+         }
+       } else if (!(rc_attr.value & (VA_RC_CBR | VA_RC_VBR))) {
+         BOOST_LOG(warning) << "Using CQP rate control"sv;
+         av_dict_set_int(options, "qp", config::video.qp, 0);
++        brc = false;
+       } else {
+         BOOST_LOG(info) << "Using default rate control"sv;
+       }
++
++      if (brc && config::video.vaapi.max_frame_size > 0) {
++        BOOST_LOG(info) << "Limiting every frame to "sv << config::video.vaapi.max_frame_size << " bytes"sv;
++        av_dict_set_int(options, "max_frame_size", config::video.vaapi.max_frame_size, 0);
++      }
+     }
+ 
+     int set_frame(AVFrame *frame, AVBufferRef *hw_frames_ctx_buf) override {
 diff --git a/src_assets/common/assets/web/config.html b/src_assets/common/assets/web/config.html
-index 513932a..951ce1e 100644
+index 513932a..8fe8191 100644
 --- a/src_assets/common/assets/web/config.html
 +++ b/src_assets/common/assets/web/config.html
-@@ -331,6 +331,11 @@
+@@ -331,6 +331,15 @@
              name: "VA-API Encoder",
              options: {
                "vaapi_strict_rc_buffer": "disabled",
 +              "vaapi_vbv_frames": "1",
 +              "vaapi_rc_mode": "0",
++              "vaapi_quality": "0",
++              "vaapi_bitrate": "0",
++              "vaapi_maxrate": "0",
++              "vaapi_max_frame_size": "0",
 +              "vaapi_max_qp": "0",
 +              "vaapi_min_qp": "0",
 +              "vaapi_low_power": "-1",
@@ -302,10 +456,10 @@ index 513932a..951ce1e 100644
            },
            {
 diff --git a/src_assets/common/assets/web/configs/tabs/encoders/VAAPIEncoder.vue b/src_assets/common/assets/web/configs/tabs/encoders/VAAPIEncoder.vue
-index 063bba4..6fe79e4 100644
+index 063bba4..4cc5621 100644
 --- a/src_assets/common/assets/web/configs/tabs/encoders/VAAPIEncoder.vue
 +++ b/src_assets/common/assets/web/configs/tabs/encoders/VAAPIEncoder.vue
-@@ -19,6 +19,51 @@ const config = ref(props.config)
+@@ -19,6 +19,80 @@ const config = ref(props.config)
                v-model="config.vaapi_strict_rc_buffer"
                default="false"
      ></Checkbox>
@@ -326,8 +480,37 @@ index 063bba4..6fe79e4 100644
 +        <option value="1">{{ $t('config.vaapi_rc_vbr') }}</option>
 +        <option value="2">{{ $t('config.vaapi_rc_cbr') }}</option>
 +        <option value="3">{{ $t('config.vaapi_rc_cqp') }}</option>
++        <option value="4">{{ $t('config.vaapi_rc_qvbr') }}</option>
 +      </select>
 +      <div class="form-text">{{ $t('config.vaapi_rc_mode_desc') }}</div>
++    </div>
++
++    <!-- QVBR quality and bitrates -->
++    <div class="mb-3">
++      <label for="vaapi_quality" class="form-label">{{ $t('config.vaapi_quality') }}</label>
++      <input type="number" min="0" max="51" class="form-control" id="vaapi_quality" placeholder="0"
++             v-model="config.vaapi_quality" />
++      <div class="form-text">{{ $t('config.vaapi_quality_desc') }}</div>
++    </div>
++    <div class="mb-3">
++      <label for="vaapi_bitrate" class="form-label">{{ $t('config.vaapi_bitrate') }}</label>
++      <input type="number" min="0" max="800000" class="form-control" id="vaapi_bitrate" placeholder="0"
++             v-model="config.vaapi_bitrate" />
++      <div class="form-text">{{ $t('config.vaapi_bitrate_desc') }}</div>
++    </div>
++    <div class="mb-3">
++      <label for="vaapi_maxrate" class="form-label">{{ $t('config.vaapi_maxrate') }}</label>
++      <input type="number" min="0" max="800000" class="form-control" id="vaapi_maxrate" placeholder="0"
++             v-model="config.vaapi_maxrate" />
++      <div class="form-text">{{ $t('config.vaapi_maxrate_desc') }}</div>
++    </div>
++
++    <!-- Per-frame size cap -->
++    <div class="mb-3">
++      <label for="vaapi_max_frame_size" class="form-label">{{ $t('config.vaapi_max_frame_size') }}</label>
++      <input type="number" min="0" max="10000000" class="form-control" id="vaapi_max_frame_size" placeholder="0"
++             v-model="config.vaapi_max_frame_size" />
++      <div class="form-text">{{ $t('config.vaapi_max_frame_size_desc') }}</div>
 +    </div>
 +
 +    <!-- QP limits -->
@@ -358,10 +541,10 @@ index 063bba4..6fe79e4 100644
  </template>
  
 diff --git a/src_assets/common/assets/web/public/assets/locale/en.json b/src_assets/common/assets/web/public/assets/locale/en.json
-index 1165ed8..ea61058 100644
+index 1165ed8..5e00151 100644
 --- a/src_assets/common/assets/web/public/assets/locale/en.json
 +++ b/src_assets/common/assets/web/public/assets/locale/en.json
-@@ -381,6 +381,21 @@
+@@ -381,6 +381,30 @@
      "upnp_desc": "Automatically configure port forwarding for streaming over the Internet",
      "vaapi_strict_rc_buffer": "Strictly enforce frame bitrate limits for H.264/HEVC on AMD GPUs",
      "vaapi_strict_rc_buffer_desc": "Enabling this option can avoid dropped frames over the network during scene changes, but video quality may be reduced during motion.",
@@ -372,6 +555,15 @@ index 1165ed8..ea61058 100644
 +    "vaapi_rc_vbr": "VBR (Variable Bitrate)",
 +    "vaapi_rc_cbr": "CBR (Constant Bitrate)",
 +    "vaapi_rc_cqp": "CQP (Constant QP, uses the QP setting; bitrate unbounded)",
++    "vaapi_rc_qvbr": "QVBR (aims at the quality setting, limited by the average and maximum bitrate)",
++    "vaapi_quality": "QVBR quality",
++    "vaapi_quality_desc": "Quality level QVBR aims at (1-51, lower is better). Used only with QVBR rate control.",
++    "vaapi_bitrate": "Average bitrate in Kbps (QVBR)",
++    "vaapi_bitrate_desc": "Average bitrate target for QVBR. 0 uses the bitrate the client asked for.",
++    "vaapi_maxrate": "Maximum bitrate in Kbps (QVBR)",
++    "vaapi_maxrate_desc": "Bitrate ceiling for QVBR; the VBV size in frames is counted at this rate. 0 uses the average bitrate.",
++    "vaapi_max_frame_size": "Maximum frame size in bytes",
++    "vaapi_max_frame_size_desc": "Hard cap on the size of every encoded frame (0 = off). Applies to every rate control mode except CQP.",
 +    "vaapi_max_qp": "Maximum QP (quality floor)",
 +    "vaapi_max_qp_desc": "Highest quantizer the rate control may use (1-51, 0 = driver default). A lower value keeps the first frame after a scene change sharper at the cost of exceeding the bitrate.",
 +    "vaapi_min_qp": "Minimum QP",

@@ -266,8 +266,12 @@ Large files on the laptop go under `/media/sallen/SSD-Programs/` (root disk is n
   (-1 auto, 0 full encoder, 1 LP; vainfo lists both EncSlice and EncSliceLP for HEVC on the Iris Xe). New keys
   must also be added to `config.html`, `configs/tabs/encoders/VAAPIEncoder.vue`, `locale/en.json` and
   `docs/configuration.md`, or the build's `ConfigConsistencyTest` fails. Build: `sunshine-build/build3.sh` on the
-  laptop (same Docker recipe, tag `sunshine-vbv-build`), output `sunshine-vbv-2026.1013.*.deb`; the installed
-  build (2026.1013.025021) carries patches 0001+0002+0003.
+  laptop (same Docker recipe, tag `sunshine-vbv-build`), output `sunshine-vbv-2026.1013.*.deb` (the "2026.1013" prefix
+  is hard-coded in build3.sh; only the time part changes); the installed build carries patches 0001+0002+0003.
+  Since 2026-12-04 the Dockerfile's `--step=validation` fails (`appstreamcli validate`: screenshot URL on
+  app.lizardbyte.dev returns 404, exit 3); the local `docker/sunshine-24.04-nocuda.dockerfile` has that step removed
+  (metadata lint only). Install over SSH: `sudo apt-get install ./<deb>` (no password needed), then
+  `systemctl --user daemon-reload`. Sunshine's own log is `~/.config/sunshine/sunshine.log`, not the journal.
   Measured at 39 Mbps, bytes of the first frame after a full-screen change / total over the next 8 frames:
   LP 1-frame VBV (stock) 132 kB / ~400 kB; LP VBV 4, 8 or 16 + VBR all ~360 kB / 500-900 kB (the LP encoder's
   ceiling, VBV size beyond 4 changes nothing); full encoder + VBV 8 + VBR 425 kB / ~1 MB spread over ~8 frames
@@ -284,9 +288,8 @@ Large files on the laptop go under `/media/sallen/SSD-Programs/` (root disk is n
   `vaapi_max_qp = 20`, 17 Mbps with 24, on an almost still screen — rejected. CQP is clean: still frames 4 kB,
   a full-screen text change arrives at full quality within 8 frames (~3.5 MB in 130 ms at qp 20-22, 0 drops),
   5.5 Mbps average on the test; sustained noise-like 1080p60 video costs ~60 Mbps at qp 22 (0 netDropped over
-  Wi-Fi). The client `--bitrate` is ignored in CQP. Chosen config: `laptop/sunshine/sunshine.conf`
-  (`vaapi_low_power = 0`, `vaapi_rc_mode = 3`, `qp = 22`) = `~/.config/sunshine/sunshine.conf`; installed build
-  2026.1013.034356. The 1-frame-VBV / VBR findings above still describe modes 0-2.
+  Wi-Fi). The client `--bitrate` is ignored in CQP. CQP qp 22 was the config 2026-10-13 .. 2026-12-04 (build
+  2026.1013.034356); replaced by QVBR, see "Live result" below. The 1-frame-VBV / VBR findings above still describe modes 0-2.
   Measure a config: `tcpdump` on the Pi while `eog -f <image>` opens/closes on the laptop
   (`XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0`), then `tools/stream-frame-sizes.py`.
   A Sunshine Docker build on the laptop (load average ~26) starves Sunshine's capture/encode threads: the Pi
@@ -295,6 +298,134 @@ Large files on the laptop go under `/media/sallen/SSD-Programs/` (root disk is n
   dockerd as root) — rebuild while no stream is running.
   Restarting `sunshine` more than ~3 times in a minute trips systemd's start limit (`start-limit-hit`, unit
   shows failed, Moonlight gets ConnectionRefused): `systemctl --user reset-failed sunshine && systemctl --user start sunshine`.
+- **Moonlight CPU on the Pi (zero-copy HEVC 1080p60, CQP qp 22; per-thread `/proc/<pid>/task/*/stat` over 60 s, 2026-12-04):**
+  still desktop (4 Mbit/s): 0.29 core total (main 8 %, FFDecoder 8 %, AudioDec 5 %, PacerRender 4 %, VideoRecv 1 %).
+  Worst-case motion (laptop `mpv --fs "av://lavfi:testsrc2=s=1920x1080:r=60,noise=alls=12:allf=t"`): **238 Mbit/s,
+  20,800 pkt/s** on eth0 (CQP has no bitrate cap), 0.62 core (VideoRecv 28 %, ~85 % of it kernel time; FFDecoder 13 %),
+  whole Pi 90 % busy. Moonlight showed only ~35-40 fps (netDropped 100-157 frames per 5 s) **although all 60 fps reached
+  the Pi**: a 10 s `tcpdump -s 96` on eth0 had every frameIndex (step 1 only) and 7 missing RTP sequence numbers in 198k
+  packets; Pi UDP `RcvbufErrors` 357/min. The loss is the **HEVC hardware decoder falling behind**: Moonlight's
+  "Average decoding time" went 4.7 ms (still) -> 81 -> 169 ms, then "Video decode unit queue overflow" (moonlight-common-c
+  drops the queue, sends "IDR frame request", discards frames while "Waiting for IDR frame"); moonlight-qt counts those
+  discards as netDropped, so **netDropped is not proof of network loss** - check frameIndex/RTP seq in a capture
+  (RTP seq = big-endian u16 at UDP payload offset 2). FFDecoder CPU was only ~13 %, so it is decoder throughput, not CPU.
+  The Pi already runs ~70-86 % busy without a stream (Seafile, fileserver, MariaDB, python services, dashboard).
+- **Pi 4 HEVC hardware decoder throughput (rpivid via the fork's v4l2-request hwaccel, stream stopped, 2026-12-04):**
+  1080p60 HEVC Main 8-bit, testsrc2 + `noise=alls=12:allf=t` (worst case), x265 ultrafast, no B-frames, 10 s clips;
+  decoded as fast as possible, frames `drm_prime`. Mbit/s -> fps (ms/frame): 18 -> 152 (6.6), 35 -> 116 (8.6),
+  53 -> 89 (11.2), 70 -> 76 (13.2), **102 -> 60 (16.7)**, 134 -> 53 (19.0), 204 -> 42 (23.7). So ~100 Mbit/s of noise-like
+  content is the 60 fps limit; time per frame grows with frame size (~5 ms + ~0.045 ms/kB). CPU 1.4-2.5 ms/frame.
+  Software decode (4 threads) of the 18 Mbit/s clip: 71 fps at 42 ms CPU/frame (~2.5 cores) - not an option.
+  Recipe: encode clips on `mks_server` (24 cores, 74 s for all; the Pi's x265 needs ~6 min per 4 s clip); benchmark =
+  small C program linked to `/usr/local/lib` libav* (decoder `hevc`, `av_hwdevice_ctx_create(AV_HWDEVICE_TYPE_DRM)`,
+  `get_format` -> `AV_PIX_FMT_DRM_PRIME`). The fork ships no headers: sparse-clone `jc-kynesim/rpi-ffmpeg`
+  `dev/6.1.1/rpi_import_1` (libavcodec/libavutil/libavformat; must match libavcodec 60.31.102, the fork adds SAND pixel
+  formats) and write `libavutil/avconfig.h` (`AV_HAVE_BIGENDIAN 0`, `AV_HAVE_FAST_UNALIGNED 1`) yourself.
+  **Same test with clips from the laptop's own encoder** (`hevc_vaapi`, `-low_power 0 -rc_mode CQP`, `-bf 0`, = Sunshine's
+  settings; 10 s, in `/media/sallen/SSD-Programs/hevc-bench/` on the laptop): qp 22: 74.5 Mbit/s -> 83 fps (12.1 ms),
+  91.5 -> 72.5 (13.8), 107.6 -> 59.4 (16.8); qp 23/24/26: 77 -> 74.5, 88 -> 68, 98 -> 62.4. So with Sunshine's encoder the
+  60 fps limit is **~100-105 Mbit/s**, the same as the x265 clips; qp itself changes little at equal Mbit/s.
+  **30 min real-time soak at 91.5 Mbit/s** (the qp 22 clip looped, fed at 60 fps, stream off, 03:04-03:34): 108000 frames in,
+  108000 out, every 10 s window 60 fps (first window 59.5 = start-up), feed->frame delay 13.6 ms average (window averages
+  13.5-14.1), worst single frame 102 ms only in the first window (later <= ~30 ms), 37.5-43.3 C, `get_throttled` 0x0,
+  hevc clock 500 MHz throughout. Tool: `hevcpace` (same fork-linked C program, absolute 1/60 s schedule).
+  Rate vs grain is a cliff, not a slope: at qp 22, `noise=alls=5` -> 42 Mbit/s, `alls=6` -> 128 (luma-only `c0s=6:c0f=t`
+  -> 91); qp 28 -> 129, qp 30 -> 27 Mbit/s with alls=12.
+- **Capping the rate while keeping qp-22 quality: QVBR works on the iHD full encoder (offline ffmpeg test, 2026-12-04).**
+  `hevc_vaapi -low_power 0 -rc_mode QVBR -global_quality 22 -b:v 80M -maxrate 80M -bufsize 10667k` (VBV = 8 frames):
+  heavy grain 80 Mbit/s (CQP 22: 339), first frame 836 kB then median 132 kB, p99 326 kB; light grain 59 (CQP 42), no
+  grain 25 (CQP 23). Dense-text full-screen switch (drawtext, 2 screens): first frame 763 kB then ~1 kB, PSNR 48.4 dB vs
+  CQP 22's 680 kB / 46.0 dB. **The VBV size decides it:** with `-bufsize` = 2 frames (bitrate/30) both QVBR and VBR
+  collapse to 14 Mbit/s on heavy grain; 8 frames hits 80; 1 s (80000k) overshoots to 85-87 with 1-1.8 MB frames.
+  **In Sunshine since 2026-12-04** as `vaapi_rc_mode = 4` (patch 0003; see "Live result" below).
+  **User requirement (2026-12-04): constant latency, no per-frame bursts** - so QVBR/VBR bursts are not acceptable.
+  `-max_frame_size` (bytes) is rejected in CQP ("Max frame size is invalid in CQP rate control mode") and makes VBR/QVBR
+  collapse on heavy grain (10-20 Mbit/s at limits 190-400 kB, any bufsize). **CBR 80M + `-bufsize 1333k` (1 frame) +
+  `-max_frame_size 190000` gives every frame exactly 166 kB** (grain 79 Mbit/s; still screen also 166 kB = padding) and
+  it does refine text: PSNR after a dense-text switch 21.9 dB (1st frame), 42.7 (+0.1 s), 51.1 (+0.25 s) vs CQP 22's
+  45.2/46.0. CBR without `max_frame_size` sends a 485 kB first frame. 166 kB/frame decodes in ~12.5 ms on the Pi.
+  QVBR 22 + `-b:v 45M -maxrate 90M -bufsize 1500k -max_frame_size 187500`: light grain identical to CQP 22 (42 Mbit/s,
+  PSNR 35.8), every frame <= 182 kB, but heavy grain settles at a steady 18-19 kB/frame = 11 Mbit/s (PSNR 29.6 vs CQP 22's
+  35.0); no near-empty frames, so it is not a skip/panic pass. `-qmax 26/30/34` changed nothing (byte-identical output;
+  FFmpeg's debug log shows no max-QP line). Driver source (intel-media-24.1.0, `CodechalEncHevcStateG12` = HEVC EncSlice on
+  TGL): max frame size goes only to the BRC kernel (`DW16_UserMaxFrameSize`); CQP disables BRC (`IsRateControlBrc`), so
+  the driver cannot cap frame size in CQP even if FFmpeg allowed it. BRC/MBENC kernels are binary blobs.
+  QVBR 22, `-b:v 90M -maxrate 90M`, no `max_frame_size`, `-bufsize` = N x 1500k: heavy grain 18-19 Mbit/s for N = 2-4,
+  31 for N = 5, 89 for N = 6 and 8 - but PSNR only 29.7 -> 30.7 dB (noise does not compress; any 90 Mbit/s cap costs
+  ~4-5 dB vs CQP 22's 339 Mbit/s, the "collapse" only ~1 dB). Light grain 58-59 Mbit/s, 36.0 dB (= CQP 22) for every N.
+  Text switch: N <= 4 caps the first frame at ~413 kB (35 dB, 45 after 0.1 s); N >= 5 sends ~762 kB (48 dB at once).
+  **The VBV is not strict**: with N = 6/8 the worst N-frame sum is 1290/1125 kB and 1681/1500 kB, and 74-87 windows per
+  3 s exceed it throughout the run (not only the first keyframe), i.e. up to ~15 % over.
+  Moonlight 6.1.0 `Pacer::handleVsync` (pacer.cpp): at each vblank shows the oldest queued frame, keeps a frame-drop
+  target of 3 while any queue length in the last 500 ms was <= 1, else 1; a late frame = repeat of the previous picture,
+  then queued frames are dropped to return to minimum latency. So it gives constant rate, not constant delay.
+  **The heavy-grain collapse is the full encoder's BRC only, not the driver as a whole.** Full encoder (`-low_power 0`)
+  + `max_frame_size` stays at 10-11 Mbit/s with QVBR or VBR, 1- or 8-frame VBV, full initial fullness
+  (`-rc_init_occupancy`), `-async_depth 1`. Low-power encoder (`-low_power 1`) does not collapse: VBR 90 + limit +
+  1-frame VBV = 52 Mbit/s (8-frame VBV: 75), but the limit is not strict (1 of 180 frames at 196-205 kB; LP QVBR ignores
+  `max_frame_size`, 255 kB). Quality on heavy grain is ~30 dB in every variant (full+limit 29.6, LP VBR 30.0, full QVBR
+  89 Mbit/s 30.7): the 90 Mbit/s cap dominates. LP VBR + limit text switch: 17 / 34 dB (+0.1 s) / 51 dB end; LP QVBR
+  text stays at 39 dB (no refinement). `hevc_qsv` failed to open with both `-init_hw_device qsv=hw:/dev/dri/renderD128`
+  and `qsv=hw@va` ("Error setting child device handle: -17"); not pursued (Sunshine on Linux uses VAAPI).
+  **The "collapse" is an intermittent BRC fault, not a rule** (full encoder, QVBR 22, `-maxrate 90M -bufsize 1500k`,
+  `-max_frame_size 187500`, 3 s testsrc2 + `noise=alls=N:allf=t`): normally hard content settles at the **average target
+  `-b:v`** (45M -> 93 kB/frame), not at maxrate. Average kB/frame by `-b:v` (rows) x grain (6 8 10 11 12 13 14 16 20):
+  20M: all 40-41; 30M: all 61-62; 37M: 77 except 26/51/41 at grain 12-14; 45M: 93 except 23/40/40 at 12-14; 56-90M: faults
+  at most levels (18-82). So keep the average frame <= ~1/3 of `max_frame_size`. Limit sweep at 45M: 60-187.5 kB fault,
+  250-800 kB fine; maxrate, bufsize, `-rc_init_occupancy` barely matter. `-b:v 30M` vs 45M (PSNR): grain 3 39.0/39.0,
+  grain 5 35.7/35.8 (CQP 22 35.8 at 42 Mbit/s), grain 8 32.6/32.8, grain 12 29.9/29.6 (45M faulted), grain 16 27.9/28.0,
+  text switch 19/36/44 vs 19/41/45 dB (1st frame / +0.1 s / end). No frame ever exceeded `max_frame_size` in any run.
+  **User metric (2026-12-04): settling time** = time after a full-screen switch until PSNR is within 0.5 dB of CQP 22's
+  PSNR for the same frame and stays there (`settle.sh` in `/media/sallen/SSD-Programs/hevc-bench/` on the laptop: dense
+  text and two `/usr/share/backgrounds` photos, switching every 1 s). QVBR `global_quality 22` settles 1.6-1.8 dB *below*
+  CQP 22 forever ("never"); **QVBR quality 18 = CQP 22's level** (text +0.2, photos +0.5 dB). Photos: 0 ms (frames <= 75 kB,
+  never limited). Text, quality 18 + limit 187.5 kB, by `-b:v`: 15M 316-366 ms, 20M 233-266, **25M 200-216**, 30M 183-200
+  (but grain 12 faults again: 24 kB/frame), 45M 266-300 (faults at 12-14). **q18 + 25M: no fault at any grain 6-20
+  (49-51 kB/frame)**; same PSNR as CQP 22 up to ~25 Mbit/s of need (grain 3 39.0/39.0, grain 5 35.7/35.8), heavier content
+  held at 24 Mbit/s (grain 6 34.5 vs 35.7, grain 8 32.6 vs 35.5).
+  Text settling vs `-b:v` (q18, limit 187.5 kB) is **not monotonic**: 25M 200-216 ms, 30M 183-200, 35M 150-183, 40M
+  200-300, 45M 266-300, 60M 250-283, 90M 216. The first frame after a switch is ~131-135 kB at every target (below the
+  limit), so the BRC, not `max_frame_size`, sizes it; later frames reach 177-187 kB.
+  Limit x target grid (q18, `limitgrid.sh` on the laptop; fault = grain 6-20 avg frame < 70 % of target): 187.5 kB: 25M ok
+  (text 200-216 ms), 30M/35M 1 fault, 45M 4. **220 kB: 25M, 30M, 35M fault-free; 35M settles text in 166 ms on all 5
+  switches, max frame 195 kB**; 45M 2 faults. 250 kB: 25M/30M ok (30M: 2 of 5 switches "never"), 35M/45M 1 fault, 45M text
+  never settles. Grain-8 PSNR 32.6-32.8 dB in every cell (CQP 22: 35.5 at 221 Mbit/s): more average rate buys ~nothing on grain.
+  Allowed limit for "delay steps by at most one refresh": decode ~5 ms + 0.045 ms/kB, so <= ~250 kB (<= 16.7 ms per frame).
+  300 kB limit (q18): 25M no fault, text 150 ms on all switches, max frame 289 kB, 7 frames > 260 kB (decode > 16.7 ms)
+  but never two in a row; 30M/35M/45M no grain fault but text **never** settles to within 0.5 dB of CQP 22; 60M 3 faults.
+  So 300 kB buys one frame (17 ms) of text settling over 220 kB/35M at the cost of 2-refresh delay steps.
+  Queue simulation on the encoded frame sizes (send 1.5 ms + 0.027 ms/kB, decode 5 ms + 0.045 ms/kB, both serial; worst
+  extra delay vs a 20 kB frame; text / photo / grain 8 / 12 / 20): CQP 22 +56 ms on text (19 frames > 16.7 ms late) and
+  unbounded on grain (backlog of seconds); 187.5 kB/25M 11.4 / 4.0 / 11.0 / 6.8 / 5.5 ms; **220 kB/35M 11.9 / 4.0 / 10.7 /
+  12.6 / 11.0 ms, never > 16.7 ms**, although its largest 2- and 3-frame sums reach 310 and 417 kB; 300 kB/25M and /35M up
+  to 19.5 ms (5 text frames > 16.7 ms late).
+  **N-frame check** (decoder 100 Mbit/s = 208.3 kB per 16.7 ms; N = smallest reserve with every N consecutive frames
+  <= N x 208.3 kB over text, photo, grain 6-20; `n2grid.sh`, q18, limit 187.5-400 kB x target 25-45M): best worst text
+  settling with N <= 2 is **220 kB / 35M: 166 ms on all 5 switches, N = 1, 0 grain faults** (max 1/2/3-frame sums
+  195/310/417 kB). Next: 187.5/35M 183 ms (N 1, 1 fault), 220/45M 183 (N 2, 2 faults), 250/35M 183 worst / 133 best
+  (N 2, 1 fault), 280/30M 200 (N 2, 0). Limits >= 300 kB need N = 3 or more and mostly never settle; 250-280 kB with
+  30-45M partly never settle.
+  **Live result (2026-12-04, installed build 2026.1013.061828, `laptop/sunshine/sunshine.conf`):** patch 0003 adds
+  `vaapi_rc_mode = 4` (QVBR) and `vaapi_quality` (global_quality), `vaapi_bitrate` / `vaapi_maxrate` (kbps; average /
+  ceiling, override the client bitrate), `vaapi_max_frame_size` (bytes; every mode except CQP); VBV = `vaapi_vbv_frames`
+  x maxrate / fps. Config: q18, 35000 / 90000, VBV 1 frame (1.5 Mbit), 220000 B. Sunshine logs "Using QVBR quality 18,
+  35000/90000 kbps, VBV 1 frame(s) = 1500000 bits, max frame 220000 B". Sunshine bundles FFmpeg **8.1.1** (build-deps),
+  not the 6.1.1 used offline; its vaapi_encode QVBR/max_frame_size handling is the same. Pi capture, 15 s per case,
+  `tools/stream-frame-sizes.py --data-only` (HEVC bytes; the wire carries ~20 % more FEC), max 1/2/3-frame sums:
+  text switches 191/312/387 kB, 8 Mbit/s; photos 56 kB; grain 8 and 12 35-36 Mbit/s, <= 186/252/337 kB; still 1.4 kB.
+  No queue overflow, netDropped 0, decode 4-9 ms (CQP grain: 81-169 ms). **Grain 16 and 20 collapse live every run**
+  (12 and 9-10 Mbit/s, ~20 kB/frame) although the 3 s offline clips did not; the laptop then needs 20-27 ms per frame
+  ("Host processing latency", grain 8: ~10 ms). Cause not checked (differences: FFmpeg 8.1.1, `async_depth 1`, no
+  periodic keyframes, continuous run); accepted by the user. Text switches: host latency up to 24-28 ms, Moonlight
+  pacerDropped 6-8 per 5 s (1-2 per switch = the one-refresh delay step). Live test script: play PNGs / lavfi noise
+  with `mpv --fs` over SSH (`XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0`), `tcpdump -s 96` on the Pi.
+  Screen-to-screen delay with this config (2026-12-04 06:41-06:42, 10 phone photos of laptop panel + Pi monitor showing
+  `laptop/latency-clock.html`; laptop ms minus monitor ms, newest of the two overlapped frames): 7 photos 33-35 ms
+  (2 frames), 2 photos 50 ms (3 frames, both 30 s later = the 59.934/60.000 Hz phase slip), 1 photo 116 ms where the
+  page itself skipped ~4 rAF ticks (frame counter +3, so 50 ms by frames). The 2026-09-09 figure (83 ms) was H.264 /
+  old pacing, so not a like-for-like baseline. Moonlight's own sum (host 6 + network 1 + decode 4 + queue 9 + render
+  17 ms) is ~37 ms. Read the green frame counter as well as the ms: a page stall shows as ms per frame >> 16.7. Phone
+  rolling shutter (monitor above the laptop in the frame) may bias by up to ~10 ms; direction not checked.
 
 ## Commands
 - Pi audio state: `wpctl status`, `pactl list sink-inputs`, `journalctl --user -u wireplumber`.
